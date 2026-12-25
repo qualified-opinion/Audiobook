@@ -24,6 +24,7 @@ import com.janreins.audiobook.data.ResumeSnapshotStore
 import com.janreins.audiobook.data.toBook
 import com.janreins.audiobook.data.toResumeSnapshot
 import com.janreins.audiobook.data.PreferencesManager
+import com.janreins.audiobook.data.BookPlaces
 import com.janreins.audiobook.data.model.BookProgress
 import com.janreins.audiobook.data.model.Audiobook
 import com.janreins.audiobook.data.model.SleepTimerOption
@@ -208,7 +209,7 @@ object AudiobookPlayerManager {
         val book = snapshot.toBook()
         knownBooks[book.id] = book
         _currentBook.value = book
-        val saved = prefsManager?.getBookProgress(book.id) ?: BookProgress()
+        val saved = prefsManager?.getPlace(book.id, book.tracks) ?: BookProgress()
         _currentTrackIndex.value = saved.trackIndex.coerceIn(0, book.trackCount - 1)
         _currentPositionMs.value = saved.positionMs.coerceAtLeast(0L)
         _trackCount.value = book.trackCount
@@ -218,18 +219,24 @@ object AudiobookPlayerManager {
         _currentChapter.value = _chapters.value?.indexAt(_currentTrackIndex.value, _currentPositionMs.value) ?: 0
     }
 
-    /** A successful scan refreshes the snapshot; an unreadable root keeps it for a later retry. */
-    fun reconcileLibrary(books: List<Audiobook>, scanSucceeded: Boolean) {
+    /**
+     * A successful scan refreshes the snapshot; an unreadable root keeps it for a later retry.
+     * [moved] maps the old id of a renamed or moved book to its new one.
+     */
+    fun reconcileLibrary(books: List<Audiobook>, scanSucceeded: Boolean, moved: Map<String, String> = emptyMap()) {
         if (!scanSucceeded) return
         val application = appContext ?: return
         val store = ResumeSnapshotStore(application)
         val snapshot = store.read() ?: return
-        val fresh = books.find { it.id == snapshot.bookId }
+        val fresh = books.find { it.id == snapshot.bookId } ?: books.find { it.id == moved[snapshot.bookId] }
         if (fresh != null) {
             val refreshed = fresh.toResumeSnapshot(snapshot.folderUri)
             if (refreshed != snapshot) saveSnapshot(fresh, snapshot.folderUri)
             knownBooks[fresh.id] = fresh
-            if (_currentBook.value?.id == fresh.id) {
+            val loaded = _currentBook.value?.takeIf { it.id == snapshot.bookId }
+            if (loaded != null && (loaded.id != fresh.id || fileIds(loaded) != fileIds(fresh))) {
+                switchFiles(loaded, fresh)
+            } else if (loaded != null) {
                 _currentBook.value = fresh
                 _currentTrackIndex.value = _currentTrackIndex.value.coerceIn(0, fresh.trackCount - 1)
                 _trackCount.value = fresh.trackCount
@@ -248,6 +255,35 @@ object AudiobookPlayerManager {
                 _trackCount.value = 1
                 knownBooks.remove(snapshot.bookId)
             }
+        }
+    }
+
+    private fun fileIds(book: Audiobook) = BookMediaItems.tracks(book).map { it.documentId }
+
+    /**
+     * The loaded book's files were added, removed, renamed or moved. The queue still has the old files, so
+     * its numbers would be saved for the wrong ones: give the player the new files at the same place.
+     */
+    private fun switchFiles(old: Audiobook, fresh: Audiobook) {
+        fun moved(index: Int, positionMs: Long) = BookPlaces.progress(
+            BookProgress(index, positionMs), BookPlaces.refAt(old.tracks, index), fresh.tracks)
+        val place = moved(_currentTrackIndex.value, _currentPositionMs.value)
+        _currentBook.value = fresh
+        _currentTrackIndex.value = place.trackIndex.coerceIn(0, fresh.trackCount - 1)
+        _currentPositionMs.value = place.positionMs
+        _trackCount.value = fresh.trackCount
+        _durationMs.value = trackDuration(fresh, _currentTrackIndex.value, null)
+        ChapterRepository.ensureLoaded(fresh)
+        _chapters.value = ChapterRepository.indexes.value[fresh.id]
+        _currentChapter.value = _chapters.value?.indexAt(_currentTrackIndex.value, _currentPositionMs.value) ?: 0
+        persistPosition()
+        withController { player ->
+            if (_currentBook.value?.id != fresh.id || player.currentMediaItem == null ||
+                bookId(player.currentMediaItem) != old.id) return@withController
+            val live = moved(player.currentMediaItemIndex, player.currentPosition)
+            player.setMediaItems(BookMediaItems.forBook(fresh), live.trackIndex, live.positionMs)
+            updatePosition(player)
+            persistPosition()
         }
     }
 
@@ -332,7 +368,7 @@ object AudiobookPlayerManager {
         withController { player ->
             val tracks = BookMediaItems.tracks(book)
             val sameBook = bookId(player.currentMediaItem) == book.id
-            val saved = prefsManager?.getBookProgress(book.id) ?: BookProgress()
+            val saved = prefsManager?.getPlace(book.id, book.tracks) ?: BookProgress()
             val finishedFlag = libraryStateStore?.isFinished(book.id) == true
             val explicit = customStartPosMs != null || customTrackIndex != null
             val cold = if (!sameBook) CompletionRules.coldStart(tracks.size,
@@ -568,7 +604,7 @@ object AudiobookPlayerManager {
 
     /** Unload without seeking: a deferred seek must never clear the stored Finished flag. */
     fun applyFinished(bookId: String, progress: BookProgress) {
-        if (_currentBook.value?.id != bookId) return
+        val book = _currentBook.value?.takeIf { it.id == bookId } ?: return
         withController { player ->
             if (_currentBook.value?.id != bookId ||
                 (player.currentMediaItem != null && bookId(player.currentMediaItem) != bookId)) return@withController
@@ -581,7 +617,7 @@ object AudiobookPlayerManager {
                 _currentPositionMs.value = progress.positionMs
                 _durationMs.value = progress.positionMs
                 _currentChapter.value = _chapters.value?.indexAt(progress.trackIndex, progress.positionMs) ?: 0
-                prefsManager?.saveBookProgress(bookId, progress)
+                prefsManager?.savePlace(book, progress)
                 player.stop()
                 player.clearMediaItems()
             } finally {
@@ -605,7 +641,7 @@ object AudiobookPlayerManager {
             if (player.currentMediaItem != null) player.seekTo(index, progress.positionMs.coerceAtLeast(0L))
             _currentTrackIndex.value = index
             _currentPositionMs.value = progress.positionMs.coerceAtLeast(0L)
-            prefsManager?.saveBookProgress(bookId, progress)
+            prefsManager?.savePlace(book, progress)
             libraryStateStore?.notifyProgressChanged()
         }
     }
@@ -617,7 +653,7 @@ object AudiobookPlayerManager {
 
     private fun persistPosition() {
         val book = _currentBook.value ?: return
-        prefsManager?.saveBookProgress(book.id, BookProgress(_currentTrackIndex.value, _currentPositionMs.value))
+        prefsManager?.savePlace(book, BookProgress(_currentTrackIndex.value, _currentPositionMs.value))
         saveThrottle.markSaved(SystemClock.elapsedRealtime())
     }
 

@@ -15,6 +15,7 @@ import com.janreins.audiobook.data.LibraryStateStore
 import com.janreins.audiobook.data.PreferencesManager
 import com.janreins.audiobook.data.ResumeSnapshot
 import com.janreins.audiobook.data.ResumeSnapshotStore
+import com.janreins.audiobook.data.toBook
 import com.janreins.audiobook.data.model.BookProgress
 
 /** Pure document-id boundary check: a sibling such as library2 is outside library. */
@@ -55,7 +56,7 @@ class ResumeButtonReceiver : MediaButtonReceiver() {
         return try {
             val snapshot = ResumeSnapshotStore(context).read() ?: return false
             val prefs = PreferencesManager(context)
-            ResumeButtonGate.allows(event.keyCode, snapshot, prefs.getBookProgress(snapshot.bookId),
+            ResumeButtonGate.allows(event.keyCode, snapshot, prefs.getPlace(snapshot.bookId, snapshot.toBook().tracks),
                 LibraryStateStore(context).isFinished(snapshot.bookId),
                 { FolderAccess.hasPersistedReadAccess(context.contentResolver, it.toUri()) },
                 { uri -> context.contentResolver.persistedUriPermissions.any {

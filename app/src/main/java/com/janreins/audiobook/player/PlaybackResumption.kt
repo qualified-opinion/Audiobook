@@ -25,7 +25,9 @@ class PlaybackResumption(
     private val access: (String) -> Boolean,
     private val trackExists: (String) -> Boolean,
     private val unavailable: () -> Unit,
-    private val executor: Executor
+    private val executor: Executor,
+    /** The saved place among the snapshot's own files, which may be older than the last scan. */
+    private val place: (ResumeSnapshot) -> BookProgress = { progress(it.bookId) }
 ) {
     fun resume(isForPlayback: Boolean): ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
         Futures.submitAsync({
@@ -37,7 +39,7 @@ class PlaybackResumption(
                 val saved = snapshot(isForPlayback)
                 if (saved == null || !access(saved.folderUri)) fail() else {
                     val start = CompletionRules.coldStart(saved.tracks.size, { saved.tracks[it].durationMs },
-                        progress(saved.bookId), finished(saved.bookId))
+                        place(saved), finished(saved.bookId))
                     if (!trackExists(saved.tracks[start.index].uri)) fail() else {
                         Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(
                             BookMediaItems.forBook(saved.toBook()), start.index, start.positionMs))
@@ -54,7 +56,8 @@ class PlaybackResumption(
             return PlaybackResumption({ store.read(deleteInvalid = it) }, prefs::getBookProgress,
                 library::isFinished,
                 { FolderAccess.hasPersistedReadAccess(context.contentResolver, it.toUri()) },
-                { documentExists(context, it) }, prefs::setResumeUnavailable, executor)
+                { documentExists(context, it) }, prefs::setResumeUnavailable, executor,
+                { prefs.getPlace(it.bookId, it.toBook().tracks) })
         }
 
         /** One cheap provider query: false when the document is gone, unreadable or the provider is absent. */

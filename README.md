@@ -46,6 +46,7 @@ The workflow needs four repository secrets: `RELEASE_KEYSTORE_BASE64` (the keyst
 
 5. **Progress Memory**
    - Automatically remembers the track and position for every book, even when choosing a different parent folder containing the same book sub-folders.
+   - Places and bookmarks are saved with the name of their file, so they stay right when files are added, removed or renamed in a book. If the file itself was removed, the book resumes at the start of the next one, and its bookmarks say their file is gone. A renamed or moved book is recognised by the exact sizes of its files and keeps its progress, bookmarks and finished label.
    - Resumes saved progress when you open a book again. Within two seconds of a track's end, it advances to the next track or plays the final tail on the last track. Bookmarks keep their exact positions.
    - Completed books keep 100% progress. Pressing play at the end (in the app, notification or headset) restarts the whole book; seeking back after finishing clears Finished and continues from there.
    - Marking the loaded book finished pauses it and clears the queue and media notification, keeping the book visible in the app; one press of Play restarts it. Marking it unplayed pauses it and moves to the start.

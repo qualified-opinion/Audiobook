@@ -37,6 +37,7 @@ data class Audiobook(
  * @param positionMs Position in milliseconds where the bookmark was saved
  * @param title User-provided or auto-generated name (e.g. "Chapter 3", "Interesting clue")
  * @param createdAt Epoch timestamp when this bookmark was created
+ * @param file The file it is in, so it stays right when files are added or renamed (null in older data)
  */
 data class Bookmark(
     val id: String,
@@ -44,7 +45,8 @@ data class Bookmark(
     val positionMs: Long,
     val title: String,
     val createdAt: Long = System.currentTimeMillis(),
-    val trackIndex: Int = 0
+    val trackIndex: Int = 0,
+    val file: TrackRef? = null
 )
 
 /**
