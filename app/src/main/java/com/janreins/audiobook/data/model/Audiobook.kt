@@ -61,5 +61,9 @@ enum class SleepTimerOption(val minutes: Int, val label: String) {
     MIN_45(45, "45 min"),
     MIN_60(60, "60 min"),
     MIN_90(90, "90 min"),
-    END_OF_TRACK(0, "End of track")
+    END_OF_CHAPTER(0, "End of chapter"),
+    END_OF_TRACK(0, "End of track");
+
+    /** Stops at a place in the book instead of after a number of minutes. */
+    val stopsAtPlace: Boolean get() = this == END_OF_CHAPTER || this == END_OF_TRACK
 }

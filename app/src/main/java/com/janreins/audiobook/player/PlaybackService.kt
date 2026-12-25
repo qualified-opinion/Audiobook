@@ -61,6 +61,7 @@ class PlaybackService : MediaSessionService() {
     }
     private var sessionPlayer: SessionPlayer? = null
     private var endOfTrackController: EndOfTrackController? = null
+    private var endOfChapterController: EndOfChapterController? = null
     private val resumeExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -172,6 +173,7 @@ class PlaybackService : MediaSessionService() {
                 ): ListenableFuture<SessionResult> {
                     if (customCommand.customAction == END_OF_TRACK.customAction) {
                         endOfTrackController?.setEnabled(args.getBoolean("enabled", false))
+                        endOfChapterController?.setEnabled(args.getBoolean("chapter", false))
                         return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                     }
                     val delta = when (customCommand.customAction) {
@@ -189,13 +191,32 @@ class PlaybackService : MediaSessionService() {
             .setMediaButtonPreferences(mediaButtons(prefs))
             .build()
         // ExoPlayer owns pauseAtEndOfMediaItems; controllers mirror the published session extras.
-        endOfTrackController = EndOfTrackController(player, { player.pauseAtEndOfMediaItems = it }, prefs, { enabled ->
+        var pauseAtTrackEnd = false
+        var pauseAtChapterFileEnd = false
+        var endOfTrack = false
+        var endOfChapter = false
+        fun publishSleep() {
             session?.setSessionExtras(Bundle().apply {
-                putBoolean(EndOfTrackController.EXTRA_END_OF_TRACK, enabled)
+                putBoolean(EndOfTrackController.EXTRA_END_OF_TRACK, endOfTrack)
+                putBoolean(EndOfChapterController.EXTRA_END_OF_CHAPTER, endOfChapter)
             })
-        })
+        }
+        endOfTrackController = EndOfTrackController(player, {
+            pauseAtTrackEnd = it
+            player.pauseAtEndOfMediaItems = pauseAtTrackEnd || pauseAtChapterFileEnd
+        }, prefs, { endOfTrack = it; publishSleep() })
+        endOfChapterController = EndOfChapterController(player, { ChapterRepository.indexes.value[it] }, {
+            pauseAtChapterFileEnd = it
+            player.pauseAtEndOfMediaItems = pauseAtTrackEnd || pauseAtChapterFileEnd
+        }, { trackIndex, positionMs, onReached ->
+            val message = player.createMessage { _, _ -> onReached() }
+                .setLooper(Looper.getMainLooper()).setPosition(trackIndex, positionMs).send()
+            val cancel: () -> Unit = { message.cancel() }
+            cancel
+        }, EndOfChapterStore(this), { endOfChapter = it; publishSleep() })
         serviceScope.launch {
             ChapterRepository.indexes.collect {
+                endOfChapterController?.chaptersChanged()
                 sessionPlayer.invalidate()
                 session?.setMediaButtonPreferences(mediaButtons(prefs))
             }
@@ -289,6 +310,8 @@ class PlaybackService : MediaSessionService() {
         prefs?.unregisterChangeListener(skipLabelListener)
         endOfTrackController?.release()
         endOfTrackController = null
+        endOfChapterController?.release()
+        endOfChapterController = null
         session?.run { player.release(); release() }
         session = null
         coverBitmapLoader?.release()

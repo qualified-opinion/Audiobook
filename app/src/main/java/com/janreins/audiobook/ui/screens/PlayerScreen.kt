@@ -409,7 +409,7 @@ fun PlayerScreen(
 
             // Footer Action Dock: Rounded 24dp Pill with Speed, Timer, Bookmark
             val timerMinutesLeft = sleepTimerRemainingSeconds?.takeIf { it > 0 }?.let { (it + 59) / 60 }
-            val timerActive = timerMinutesLeft != null || activeSleepOption == SleepTimerOption.END_OF_TRACK
+            val timerActive = timerMinutesLeft != null || activeSleepOption.stopsAtPlace
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -446,7 +446,7 @@ fun PlayerScreen(
                         label = "TIMER",
                         spokenLabel = when {
                             timerMinutesLeft != null -> "Sleep timer, $timerMinutesLeft min left"
-                            activeSleepOption == SleepTimerOption.END_OF_TRACK -> "Sleep timer, end of track"
+                            activeSleepOption.stopsAtPlace -> "Sleep timer, ${activeSleepOption.label.lowercase()}"
                             else -> "Sleep timer, off"
                         },
                         highlighted = timerActive,
@@ -462,8 +462,8 @@ fun PlayerScreen(
                                 ),
                                 color = MaterialTheme.colorScheme.primary
                             )
-                            activeSleepOption == SleepTimerOption.END_OF_TRACK -> Text(
-                                text = "End of track",
+                            activeSleepOption.stopsAtPlace -> Text(
+                                text = activeSleepOption.label,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -557,7 +557,8 @@ fun PlayerScreen(
             onSelectOption = onSetSleepTimer,
             fadeOut = sleepFadeOut,
             onSetFadeOut = onSetSleepFadeOut,
-            onExtend = onExtendSleepTimer
+            onExtend = onExtendSleepTimer,
+            offerEndOfChapter = chapters?.navigable == true && chapters.hasEmbedded
         )
     }
 }
