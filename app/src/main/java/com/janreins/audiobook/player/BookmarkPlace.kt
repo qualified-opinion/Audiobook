@@ -1,10 +1,11 @@
 package com.janreins.audiobook.player
 
+import com.janreins.audiobook.data.BookPlaces
 import com.janreins.audiobook.data.model.Audiobook
 import com.janreins.audiobook.data.model.Bookmark
 
 /** Where a bookmark is, as shown in the bookmark list: time in the whole book and the chapter or file. */
-data class BookmarkPlace(val bookPositionMs: Long, val chapterOrFile: String?) {
+data class BookmarkPlace(val bookPositionMs: Long, val chapterOrFile: String?, val fileMissing: Boolean = false) {
     companion object {
         /**
          * A bookmark stores the time inside its file, so two bookmarks in a folder book could both say
@@ -14,6 +15,9 @@ data class BookmarkPlace(val bookPositionMs: Long, val chapterOrFile: String?) {
          */
         fun of(bookmark: Bookmark, book: Audiobook?, chapters: ChapterIndex?): BookmarkPlace {
             if (book == null || book.id != bookmark.audiobookId) return BookmarkPlace(bookmark.positionMs, null)
+            if (BookPlaces.isMissing(bookmark, book.tracks)) {
+                return BookmarkPlace(bookmark.positionMs, "Its file is no longer in this book", fileMissing = true)
+            }
             val position = PlaybackPositions.bookPosition(book.tracks.map { it.durationMs },
                 bookmark.trackIndex, bookmark.positionMs)
             val chapter = chapters?.takeIf { it.navigable }

@@ -21,6 +21,8 @@ import com.janreins.audiobook.data.model.BookProgress
 import com.janreins.audiobook.data.ResumeSnapshotStore
 import com.janreins.audiobook.data.ProgressMigration
 import com.janreins.audiobook.data.PreferencesManager
+import com.janreins.audiobook.data.BookPlaces
+import com.janreins.audiobook.data.PlaceKeeper
 import com.janreins.audiobook.data.model.Audiobook
 import com.janreins.audiobook.data.model.Bookmark
 import com.janreins.audiobook.data.model.SleepTimerOption
@@ -52,6 +54,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = AudiobookRepository(application)
     private val prefs = PreferencesManager(application)
     private val libraryState = LibraryStateStore(application)
+    private val placeKeeper = PlaceKeeper(application)
     val libraryVersion = libraryState.libraryVersion
     private val _librarySort = MutableStateFlow(libraryState.getSort())
     val librarySort = _librarySort.asStateFlow()
@@ -78,7 +81,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun getBookStatus(book: Audiobook): BookStatus {
         val finished = libraryState.isFinished(book.id)
-        val saved = prefs.getBookProgress(book.id)
+        val saved = prefs.getPlace(book.id, book.tracks)
         val progress = if (finished) 1f else if (book.durationMs > 0L) {
             (getSavedPosition(book.id).toFloat() / book.durationMs).coerceIn(0f, 1f)
         } else 0f
@@ -88,7 +91,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun markFinished(book: Audiobook) {
         val progress = AudiobookPlayerManager.finishedProgress(book)
-        prefs.saveBookProgress(book.id, progress)
+        prefs.savePlace(book, progress)
         libraryState.setFinished(book.id, true)
         AudiobookPlayerManager.applyFinished(book.id, progress)
     }
@@ -239,6 +242,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _scannedFileCount.value = 0
             val scan = repository.loadLibrary(uri) { _scannedFileCount.value = it }
             val books = scan.books
+            val signatures = withContext(Dispatchers.Default) { PlaceKeeper.signatures(books) }
             books.forEach { book ->
                 ProgressMigration.migrate(book, prefs::hasBookProgress, prefs::getPlaybackPosition,
                     prefs::saveBookProgress, prefs::getBookmarks, prefs::saveBookmarks,
@@ -249,7 +253,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _isLoading.value = false
                 return@launch
             }
-            AudiobookPlayerManager.reconcileLibrary(books, scan.succeeded)
+            val moved = if (scan.succeeded) {
+                AudiobookPlayerManager.saveCurrentPosition()
+                placeKeeper.update(books, signatures)
+            } else emptyMap()
+            AudiobookPlayerManager.reconcileLibrary(books, scan.succeeded, moved)
             _audiobooks.value = books
             listedFolderUri = uri
             _isLoading.value = false
@@ -259,9 +267,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (lastPlayedId != null && AudiobookPlayerManager.currentBook.value == null) {
                 val matchingBook = books.find { it.id == lastPlayedId }
                 if (matchingBook != null) {
-                    _currentBookmarks.value = prefs.getBookmarks(matchingBook.id)
+                    _currentBookmarks.value = bookmarksOf(matchingBook)
                 }
-            }
+            } else AudiobookPlayerManager.currentBook.value?.let { _currentBookmarks.value = bookmarksOf(it) }
         }
     }
 
@@ -270,7 +278,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun playBook(context: Context, book: Audiobook) {
         AudiobookPlayerManager.playBook(context, book)
-        _currentBookmarks.value = prefs.getBookmarks(book.id)
+        _currentBookmarks.value = bookmarksOf(book)
         _currentScreen.value = AppScreen.PLAYER
     }
 
@@ -281,7 +289,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val book = AudiobookPlayerManager.currentBook.value
         if (book != null) {
             ChapterRepository.ensureLoaded(book)
-            _currentBookmarks.value = prefs.getBookmarks(book.id)
+            _currentBookmarks.value = bookmarksOf(book)
             _currentScreen.value = AppScreen.PLAYER
         }
     }
@@ -337,27 +345,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             audiobookId = currentBook.id,
             positionMs = positionMs.coerceAtLeast(0L),
             title = title,
-            trackIndex = trackIndex.coerceIn(0, currentBook.trackCount - 1)
+            trackIndex = trackIndex.coerceIn(0, currentBook.trackCount - 1),
+            file = BookPlaces.refAt(currentBook.tracks, trackIndex.coerceIn(0, currentBook.trackCount - 1))
         )
         prefs.addBookmark(bookmark)
-        _currentBookmarks.value = prefs.getBookmarks(currentBook.id)
+        _currentBookmarks.value = bookmarksOf(currentBook)
     }
 
     fun selectBookmark(context: Context, bookmark: Bookmark) {
         val book = AudiobookPlayerManager.currentBook.value?.takeIf { it.id == bookmark.audiobookId }
             ?: _audiobooks.value.find { it.id == bookmark.audiobookId } ?: return
         AudiobookPlayerManager.playBook(context, book, bookmark.positionMs, bookmark.trackIndex)
-        _currentBookmarks.value = prefs.getBookmarks(book.id)
+        _currentBookmarks.value = bookmarksOf(book)
     }
 
     fun deleteBookmark(bookmark: Bookmark) {
         prefs.deleteBookmark(bookmark.audiobookId, bookmark.id)
-        _currentBookmarks.value = prefs.getBookmarks(bookmark.audiobookId)
+        _currentBookmarks.value = _currentBookmarks.value.filterNot { it.id == bookmark.id }
     }
 
+    private fun bookmarksOf(book: Audiobook) = BookPlaces.bookmarks(prefs.getBookmarks(book.id), book.tracks)
+
     fun getSavedPosition(bookId: String): Long {
-        val progress = prefs.getBookProgress(bookId)
-        val book = _audiobooks.value.find { it.id == bookId } ?: return progress.positionMs
+        val book = _audiobooks.value.find { it.id == bookId } ?: return prefs.getBookProgress(bookId).positionMs
+        val progress = prefs.getPlace(bookId, book.tracks)
         val index = progress.trackIndex.coerceIn(0, book.trackCount - 1)
         return book.tracks.take(index).sumOf { it.durationMs } + progress.positionMs
     }
@@ -397,7 +408,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             AudiobookPlayerManager.saveCurrentPosition()
             val summary = ListeningBackupStore(app).restore(backup, _audiobooks.value,
                 AudiobookPlayerManager::applyStoredProgress)
-            AudiobookPlayerManager.currentBook.value?.let { _currentBookmarks.value = prefs.getBookmarks(it.id) }
+            AudiobookPlayerManager.currentBook.value?.let { _currentBookmarks.value = bookmarksOf(it) }
             _folderMessage.value = "Restored ${books(summary.restored)}." + if (summary.notInLibrary > 0)
                 " ${books(summary.notInLibrary).replaceFirstChar { it.uppercase() }} from the backup aren't in this folder." else ""
         }

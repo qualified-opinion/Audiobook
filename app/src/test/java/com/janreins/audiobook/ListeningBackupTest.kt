@@ -13,6 +13,7 @@ import com.janreins.audiobook.data.model.AudioTrack
 import com.janreins.audiobook.data.model.Audiobook
 import com.janreins.audiobook.data.model.BookProgress
 import com.janreins.audiobook.data.model.Bookmark
+import com.janreins.audiobook.data.model.TrackRef
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -43,7 +44,8 @@ class ListeningBackupTest {
     @Test fun jsonRoundTripKeepsEveryField() {
         val backup = ListeningBackup(123L, listOf(
             BackupBook("folder:a", "Dune", listOf("01.mp3", "02.mp3"), BookProgress(1, 4500L), true, 99L,
-                listOf(Bookmark("m1", "folder:a", 700L, "Clue", 50L, 1))),
+                listOf(Bookmark("m1", "folder:a", 700L, "Clue", 50L, 1, TrackRef("02.mp3", 9L, 2))),
+                TrackRef("02.mp3", 9L, 2)),
             BackupBook("file:b", null, emptyList(), null, false, null, emptyList())))
         assertEquals(backup, ListeningBackup.fromJson(backup.toJson()))
     }
@@ -107,7 +109,7 @@ class ListeningBackupTest {
         assertEquals(RestoreSummary(restored = 1, notInLibrary = 1), summary)
         assertEquals(BookProgress(1, 2500L), prefs.getBookProgress(dune.id))
         assertEquals(10L, library.getLastPlayedAt(dune.id))
-        assertEquals(listOf(Bookmark("m1", dune.id, 800L, "Clue", 3L, 2)), prefs.getBookmarks(dune.id))
+        assertEquals(listOf(Bookmark("m1", dune.id, 800L, "Clue", 3L, 2, TrackRef("03.mp3", 0L, 3))), prefs.getBookmarks(dune.id))
         // Saved under its old id so it applies if that folder is chosen later.
         assertEquals(BookProgress(0, 5L), prefs.getBookProgress("file:gone"))
         assertTrue(library.isFinished("file:gone"))
