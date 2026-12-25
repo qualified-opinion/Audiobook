@@ -41,7 +41,9 @@ fun SleepTimerDialog(
     onSelectOption: (SleepTimerOption) -> Unit,
     fadeOut: Boolean = true,
     onSetFadeOut: (Boolean) -> Unit = {},
-    onExtend: () -> Unit = {}
+    onExtend: () -> Unit = {},
+    /** Only for books with chapters inside a file; elsewhere the end of the track is the same place. */
+    offerEndOfChapter: Boolean = false
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -80,6 +82,9 @@ fun SleepTimerDialog(
                 if (currentOption == SleepTimerOption.END_OF_TRACK) {
                     Text("Audiobook will pause at the end of this track.")
                 }
+                if (currentOption == SleepTimerOption.END_OF_CHAPTER) {
+                    Text("Audiobook will pause at the end of the chapter that is playing.")
+                }
                 if (remainingSeconds != null && remainingSeconds > 0) {
                     TextButton(onClick = onExtend) { Text("Add 5 minutes") }
                 }
@@ -88,7 +93,9 @@ fun SleepTimerDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    SleepTimerOption.values().forEach { option ->
+                    SleepTimerOption.values().filter {
+                        it != SleepTimerOption.END_OF_CHAPTER || offerEndOfChapter || it == currentOption
+                    }.forEach { option ->
                         val isSelected = option == currentOption
 
                         Card(
