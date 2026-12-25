@@ -109,6 +109,59 @@ class ClearedQueueRegressionTest {
         return prefs.getBookProgress(book.id)
     }
 
+    private fun loadAndPause(): BookProgress {
+        AudiobookPlayerManager.playBook(context, book, customStartPosMs = 1000, customTrackIndex = 1); settle()
+        AudiobookPlayerManager.pause(); settle()
+        AudiobookPlayerManager.saveCurrentPosition()
+        return prefs.getBookProgress(book.id)
+    }
+
+    @Test fun undoMarkFinishedPutsThePlaceBack() {
+        val place = loadAndPause()
+        viewModel.markFinished(book); settle()
+        assertTrue(s(), viewModel.canUndoMessage.value)
+        viewModel.undoStatusChange(); settle()
+        assertEquals(s(), place, prefs.getBookProgress(book.id))
+        assertFalse(s(), library.isFinished(book.id))
+        assertFalse(viewModel.canUndoMessage.value)
+        assertNull(viewModel.folderMessage.value)
+        viewModel.togglePlayPause(context); settle()
+        assertEquals(s(), 1, exo.currentMediaItemIndex)
+        assertTrue(s(), exo.currentPosition >= place.positionMs)
+        assertFalse(s(), library.isFinished(book.id))
+    }
+
+    @Test fun undoMarkUnplayedPutsThePlaceBack() {
+        val place = loadAndPause()
+        viewModel.markUnplayed(book); settle()
+        assertEquals(s(), 0, exo.currentMediaItemIndex)
+        viewModel.undoStatusChange(); settle()
+        assertEquals(s(), place, prefs.getBookProgress(book.id))
+        assertEquals(s(), 1, exo.currentMediaItemIndex)
+        assertNull(viewModel.placeBeforeJump.value)
+    }
+
+    @Test fun undoKeepsAPlaceListenedToSince() {
+        loadAndMarkFinished()
+        headset.play(); settle()
+        AudiobookPlayerManager.pause(); settle()
+        viewModel.undoStatusChange(); settle()
+        assertEquals(s(), 0, prefs.getBookProgress(book.id).trackIndex)
+        assertFalse(s(), library.isFinished(book.id))
+    }
+
+    @Test fun strayJumpFromAnyControllerCanBeTakenBack() {
+        val place = loadAndPause()
+        headset.seekTo(2, 500); settle()
+        assertEquals(s(), 2, exo.currentMediaItemIndex)
+        assertEquals(1, viewModel.placeBeforeJump.value?.trackIndex)
+        viewModel.undoJump(); settle()
+        assertEquals(s(), 1, exo.currentMediaItemIndex)
+        assertEquals(s(), place, prefs.getBookProgress(book.id))
+        assertNull(viewModel.placeBeforeJump.value)
+        assertTrue(errors.toString(), errors.isEmpty())
+    }
+
     @Test fun headsetPlayAfterMarkFinishedThenUnplayedKeepsItUnplayed() {
         loadAndMarkFinished()
         viewModel.markUnplayed(book); settle()

@@ -32,6 +32,11 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import com.janreins.audiobook.player.PlaceBeforeJump
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.LaunchedEffect
 import com.janreins.audiobook.player.BookChapter
@@ -137,7 +142,10 @@ fun PlayerScreen(
     onExtendSleepTimer: () -> Unit = {},
     chapters: ChapterIndex? = null,
     currentChapter: Int = 0,
-    onJumpToChapter: (BookChapter) -> Unit = {}
+    onJumpToChapter: (BookChapter) -> Unit = {},
+    placeBeforeJump: PlaceBeforeJump? = null,
+    onUndoJump: () -> Unit = {},
+    onDismissUndoJump: () -> Unit = {}
 ) {
     var showSleepTimerDialog by remember { mutableStateOf(false) }
     var showAddBookmarkDialog by remember { mutableStateOf(false) }
@@ -347,21 +355,22 @@ fun PlayerScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Spacer(modifier = Modifier.height(4.dp))
 
-                Text(
-                    text = audiobook.fileName,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = FontWeight.Medium
-                    ),
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                // One fixed height for both, so the controls never move under a finger when the offer appears.
+                Box(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+                    if (placeBeforeJump != null) UndoJumpRow(placeBeforeJump, trackCount, onUndoJump, onDismissUndoJump)
+                    else Text(
+                        text = audiobook.fileName,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.Medium
+                        ),
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
-
-            Spacer(modifier = Modifier.height(20.dp))
 
             // Seek Bar
             SeekBarWithTime(
@@ -550,6 +559,24 @@ fun PlayerScreen(
             onSetFadeOut = onSetSleepFadeOut,
             onExtend = onExtendSleepTimer
         )
+    }
+}
+
+/** Offers the place before a jump, for example "Go back to 1:02:03". */
+@Composable
+private fun UndoJumpRow(place: PlaceBeforeJump, trackCount: Int, onUndo: () -> Unit, onDismiss: () -> Unit) {
+    val time = AudiobookRepository.formatDuration(place.positionMs)
+    Row(verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
+        TextButton(onClick = onUndo, modifier = Modifier.weight(1f, fill = false).testTag("undo_jump_button")) {
+            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(if (trackCount > 1) "Go back to $time in track ${place.trackIndex + 1}" else "Go back to $time")
+        }
+        IconButton(onClick = onDismiss) {
+            Icon(Icons.Default.Close, contentDescription = "Stay here", modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

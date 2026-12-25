@@ -121,6 +121,8 @@ fun LibraryScreen(
     onMarkUnplayed: (Audiobook) -> Unit = {},
     message: String? = null,
     onDismissMessage: () -> Unit = {},
+    /** Set when [message] is about something that can be taken back. */
+    onUndoMessage: (() -> Unit)? = null,
     onBackupClick: () -> Unit = {},
     onRestoreClick: () -> Unit = {},
     scannedFileCount: Int = 0,
@@ -159,7 +161,15 @@ fun LibraryScreen(
         snackbarHost = {
             if (message != null) Snackbar(
                 modifier = Modifier.padding(16.dp),
-                action = { TextButton(onClick = onDismissMessage) { Text("Dismiss") } }
+                action = {
+                    Row {
+                        if (onUndoMessage != null) TextButton(
+                            onClick = onUndoMessage,
+                            modifier = Modifier.testTag("undo_message_button")
+                        ) { Text("Undo") }
+                        TextButton(onClick = onDismissMessage) { Text("Dismiss") }
+                    }
+                }
             ) { Text(message) }
         },
         topBar = {
