@@ -122,6 +122,35 @@ class ClearedQueueRegressionTest {
         assertTrue(errors.toString(), errors.isEmpty())
     }
 
+    @Test fun addingAFileKeepsPlayingTheSameFileAndSavesItsNewNumber() {
+        AudiobookPlayerManager.playBook(context, book, customStartPosMs = 1000, customTrackIndex = 1); settle()
+        AudiobookPlayerManager.pause(); settle()
+        val before = exo.currentPosition
+        val added = book.tracks[0].copy(documentId = "new", fileName = "a.mp3", title = "Added")
+        val fresh = book.copy(tracks = listOf(added) + book.tracks)
+        AudiobookPlayerManager.reconcileLibrary(listOf(fresh), scanSucceeded = true); settle()
+        assertEquals(s(), 4, exo.mediaItemCount)
+        assertEquals(s(), 2, exo.currentMediaItemIndex)
+        assertEquals(s(), before, exo.currentPosition)
+        assertEquals(s(), 2, AudiobookPlayerManager.currentTrackIndex.value)
+        assertEquals(s(), BookProgress(2, before), prefs.getBookProgress(book.id))
+        assertEquals("t1.mp3", prefs.getPlaceFile(book.id)?.name)
+        assertTrue(errors.toString(), errors.isEmpty())
+    }
+
+    @Test fun renamedBookStaysLoadedUnderItsNewId() {
+        AudiobookPlayerManager.playBook(context, book, customStartPosMs = 1000, customTrackIndex = 1); settle()
+        val moved = book.copy(id = "renamed", tracks = book.tracks.map { it.copy(documentId = "r${it.documentId}") })
+        AudiobookPlayerManager.reconcileLibrary(listOf(moved), scanSucceeded = true, moved = mapOf(book.id to moved.id))
+        settle()
+        assertEquals(s(), moved.id, AudiobookPlayerManager.currentBook.value?.id)
+        assertEquals(s(), "renamed#1", exo.currentMediaItem?.mediaId)
+        assertTrue(s(), exo.playWhenReady)
+        assertEquals(1, prefs.getBookProgress(moved.id).trackIndex)
+        assertEquals(moved.id, ResumeSnapshotStore(context).read()?.bookId)
+        assertTrue(errors.toString(), errors.isEmpty())
+    }
+
     @Test fun skipAndSeekOnClearedQueueAreIgnored() {
         val stored = loadAndMarkFinished()
         AudiobookPlayerManager.skip(-15000); settle()

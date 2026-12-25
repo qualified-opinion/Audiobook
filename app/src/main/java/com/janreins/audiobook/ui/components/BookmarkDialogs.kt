@@ -265,7 +265,7 @@ private fun BookmarkItemCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onJumpTo)
+            .clickable(enabled = !place.fileMissing, onClick = onJumpTo)
             .testTag("bookmark_item_${bookmark.id}"),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
@@ -317,12 +317,13 @@ private fun BookmarkItemCard(
 
             IconButton(
                 onClick = onJumpTo,
+                enabled = !place.fileMissing,
                 modifier = Modifier.testTag("jump_bookmark_${bookmark.id}")
             ) {
                 Icon(
                     imageVector = Icons.Default.PlayArrow,
                     contentDescription = "Play from bookmark ${bookmark.title}",
-                    tint = MaterialTheme.colorScheme.primary
+                    tint = MaterialTheme.colorScheme.primary.copy(alpha = if (place.fileMissing) 0.3f else 1f)
                 )
             }
 

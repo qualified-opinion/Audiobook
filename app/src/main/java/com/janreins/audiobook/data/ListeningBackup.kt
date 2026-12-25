@@ -4,16 +4,19 @@ import android.content.Context
 import com.janreins.audiobook.data.model.Audiobook
 import com.janreins.audiobook.data.model.BookProgress
 import com.janreins.audiobook.data.model.Bookmark
+import com.janreins.audiobook.data.model.TrackRef
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
  * Progress, finished flag and bookmarks of one book in a backup file. [title] and [fileNames] let
  * an import find the book again when its id differs (another phone, or the folder on an SD card).
+ * [progressFile] and each bookmark's file are missing in backups from older versions.
  */
 data class BackupBook(
     val id: String, val title: String?, val fileNames: List<String>, val progress: BookProgress?,
-    val finished: Boolean, val lastPlayedAt: Long?, val bookmarks: List<Bookmark>
+    val finished: Boolean, val lastPlayedAt: Long?, val bookmarks: List<Bookmark>,
+    val progressFile: TrackRef? = null
 )
 
 /** A user-saved file with everyone's listening data; written and read through the system file picker. */
@@ -25,15 +28,22 @@ data class ListeningBackup(val exportedAt: Long, val books: List<BackupBook>) {
                 .put("files", JSONArray(b.fileNames)).put("finished", b.finished)
                 .put("lastPlayedAt", b.lastPlayedAt ?: JSONObject.NULL)
                 .put("progress", b.progress?.let { JSONObject().put("trackIndex", it.trackIndex)
-                    .put("positionMs", it.positionMs) } ?: JSONObject.NULL)
+                    .put("positionMs", it.positionMs).putOpt("file", b.progressFile?.let(::fileJson)) } ?: JSONObject.NULL)
                 .put("bookmarks", JSONArray().apply {
                     b.bookmarks.forEach { m -> put(JSONObject().put("id", m.id).put("trackIndex", m.trackIndex)
-                        .put("positionMs", m.positionMs).put("title", m.title).put("createdAt", m.createdAt)) }
+                        .put("positionMs", m.positionMs).put("title", m.title).put("createdAt", m.createdAt)
+                        .putOpt("file", m.file?.let(::fileJson))) }
                 })) }
         }).toString(2)
 
     companion object {
         const val FORMAT = "audiobook-listening-backup"
+
+        private fun fileJson(file: TrackRef) = JSONObject().put("name", file.name).put("size", file.sizeBytes)
+            .put("count", file.fileCount)
+        private fun file(o: JSONObject?): TrackRef? = o?.optJSONObject("file")?.let {
+            TrackRef(it.getString("name"), it.optLong("size", 0L), it.optInt("count", 0))
+        }
 
         /** Null when the text isn't a backup from this app (or from a newer, unknown version). */
         fun fromJson(json: String): ListeningBackup? = try {
@@ -56,8 +66,8 @@ data class ListeningBackup(val exportedAt: Long, val books: List<BackupBook>) {
                         val m = marks.getJSONObject(j)
                         Bookmark(m.getString("id"), id, m.getLong("positionMs").coerceAtLeast(0L),
                             m.optString("title", "Bookmark"), m.optLong("createdAt", 0L),
-                            m.optInt("trackIndex", 0).coerceAtLeast(0))
-                    })
+                            m.optInt("trackIndex", 0).coerceAtLeast(0), file(m))
+                    }, file(b.optJSONObject("progress")))
             })
         } catch (_: Exception) { null }
 
@@ -87,15 +97,15 @@ class ListeningBackupStore(context: Context) {
     private val raw = context.getSharedPreferences("audiobook_player_preferences", Context.MODE_PRIVATE)
 
     fun export(library: List<Audiobook>, now: Long = System.currentTimeMillis()): ListeningBackup {
-        val prefixes = listOf("pos_", "track_", "bookmarks_", "finished_", "last_played_at_")
-        // Only book ids: per-file keys from before multi-file books are migrated on the next scan.
-        val ids = raw.all.keys.mapNotNull { key -> prefixes.firstOrNull { key.startsWith(it) }?.let { key.removePrefix(it) } }
-            .filter { it.startsWith("file:") || it.startsWith("folder:") }.toSortedSet()
-        return ListeningBackup(now, ids.map { id ->
+        return ListeningBackup(now, prefs.bookIdsWithData().map { id ->
             val book = library.find { it.id == id }
-            BackupBook(id, book?.title, book?.tracks?.map { it.fileName }.orEmpty(),
-                if (prefs.hasBookProgress(id)) prefs.getBookProgress(id) else null,
-                libraryState.isFinished(id), libraryState.getLastPlayedAt(id), prefs.getBookmarks(id))
+            val tracks = book?.tracks.orEmpty()
+            val file = prefs.getPlaceFile(id)
+            // File numbers must fit the file names written next to them.
+            BackupBook(id, book?.title, tracks.map { it.fileName },
+                if (prefs.hasBookProgress(id)) BookPlaces.reindex(prefs.getBookProgress(id), file, tracks) else null,
+                libraryState.isFinished(id), libraryState.getLastPlayedAt(id),
+                BookPlaces.bookmarks(prefs.getBookmarks(id), tracks), file)
         }.filter { it.progress != null || it.finished || it.bookmarks.isNotEmpty() })
     }
 
@@ -110,15 +120,21 @@ class ListeningBackupStore(context: Context) {
             val book = ListeningBackup.match(entry, library)
             if (book == null) missing++
             val id = book?.id ?: entry.id
+            val tracks = book?.tracks.orEmpty()
+            fun fileAt(index: Int) = entry.fileNames.getOrNull(index)?.let { TrackRef(it, fileCount = entry.fileNames.size) }
             if (ListeningBackup.shouldReplaceProgress(entry, prefs.hasBookProgress(id), libraryState.getLastPlayedAt(id))) {
                 val lastTrack = (book?.trackCount ?: Int.MAX_VALUE) - 1
-                val progress = entry.progress!!.let { it.copy(trackIndex = it.trackIndex.coerceAtMost(lastTrack)) }
-                prefs.saveBookProgress(id, progress)
+                val file = entry.progressFile ?: fileAt(entry.progress!!.trackIndex)
+                val progress = BookPlaces.reindex(entry.progress!!, file, tracks)
+                    .let { it.copy(trackIndex = it.trackIndex.coerceAtMost(lastTrack)) }
+                prefs.saveBookProgress(id, progress, file)
                 raw.edit().putBoolean("finished_$id", entry.finished).apply()
                 entry.lastPlayedAt?.let { libraryState.setLastPlayedAt(id, it) }
-                onProgressChanged(id, progress)
+                onProgressChanged(id, BookPlaces.progress(progress, file, tracks))
             }
-            val merged = (prefs.getBookmarks(id) + entry.bookmarks.map { it.copy(audiobookId = id) }).distinctBy { it.id }
+            val merged = (prefs.getBookmarks(id) + entry.bookmarks.map {
+                it.copy(audiobookId = id, file = it.file ?: fileAt(it.trackIndex))
+            }).distinctBy { it.id }
             if (merged.isNotEmpty()) prefs.saveBookmarks(id, merged)
         }
         libraryState.notifyProgressChanged()

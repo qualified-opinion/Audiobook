@@ -9,6 +9,9 @@ import com.janreins.audiobook.player.EotTarget
 import com.janreins.audiobook.player.SkipIntervals
 import com.janreins.audiobook.data.model.BookProgress
 import com.janreins.audiobook.data.model.Bookmark
+import com.janreins.audiobook.data.model.Audiobook
+import com.janreins.audiobook.data.model.AudioTrack
+import com.janreins.audiobook.data.model.TrackRef
 import com.janreins.audiobook.ui.theme.AppThemeMode
 import org.json.JSONArray
 import org.json.JSONObject
@@ -30,6 +33,12 @@ class PreferencesManager(context: Context) : EndOfTrackStore {
         private const val KEY_THEME_MODE = "key_theme_mode"
         private const val PREFIX_POSITION = "pos_"
         private const val PREFIX_BOOKMARKS = "bookmarks_"
+        private const val PREFIX_PLACE_FILE = "place_file_"
+        private val BOOK_PREFIXES = listOf("pos_", "track_", "bookmarks_", "finished_", "last_played_at_")
+
+        private fun TrackRef.toJson() = JSONObject().put("name", name).put("size", sizeBytes).put("count", fileCount)
+        private fun trackRef(o: JSONObject?): TrackRef? = o?.optString("name").orEmpty().takeIf { it.isNotEmpty() }
+            ?.let { TrackRef(it, o!!.optLong("size", 0L), o.optInt("count", 0)) }
         const val KEY_SKIP_BACK_SECONDS = "skip_back_seconds"
         const val KEY_SKIP_FORWARD_SECONDS = "skip_forward_seconds"
     }
@@ -86,9 +95,36 @@ class PreferencesManager(context: Context) : EndOfTrackStore {
         prefs.getInt("track_$bookId", 0), getPlaybackPosition(bookId))
 
     fun saveBookProgress(bookId: String, progress: BookProgress) {
-        prefs.edit().putInt("track_$bookId", progress.trackIndex)
-            .putLong(PREFIX_POSITION + bookId, progress.positionMs).apply()
+        saveBookProgress(bookId, progress, null)
     }
+
+    /** [file] is the file [progress] is in. The start of a book is the start whatever its first file is. */
+    fun saveBookProgress(bookId: String, progress: BookProgress, file: TrackRef?) {
+        prefs.edit {
+            putInt("track_$bookId", progress.trackIndex)
+            putLong(PREFIX_POSITION + bookId, progress.positionMs)
+            if (file == null || progress == BookProgress()) remove(PREFIX_PLACE_FILE + bookId)
+            else putString(PREFIX_PLACE_FILE + bookId, file.toJson().toString())
+        }
+    }
+
+    fun getPlaceFile(bookId: String): TrackRef? = prefs.getString(PREFIX_PLACE_FILE + bookId, null)?.let {
+        try { trackRef(JSONObject(it)) } catch (_: org.json.JSONException) { null }
+    }
+
+    /** Saves a place in [book] together with the file it is in. */
+    fun savePlace(book: Audiobook, progress: BookProgress) {
+        saveBookProgress(book.id, progress, BookPlaces.refAt(book.tracks, progress.trackIndex))
+    }
+
+    /** The saved place, found again among the files the book has now. */
+    fun getPlace(bookId: String, tracks: List<AudioTrack>): BookProgress =
+        BookPlaces.progress(getBookProgress(bookId), getPlaceFile(bookId), tracks)
+
+    /** Books with anything saved. Per-file keys from before multi-file books are migrated on the next scan. */
+    fun bookIdsWithData(): Set<String> = prefs.all.keys.mapNotNull { key ->
+        BOOK_PREFIXES.firstOrNull { key.startsWith(it) }?.let { key.removePrefix(it) }
+    }.filterTo(sortedSetOf()) { it.startsWith("file:") || it.startsWith("folder:") }
 
     fun hasBookProgress(bookId: String) =
         prefs.contains(PREFIX_POSITION + bookId) || prefs.contains("track_$bookId")
@@ -162,6 +198,7 @@ class PreferencesManager(context: Context) : EndOfTrackStore {
             obj.put("trackIndex", b.trackIndex)
             obj.put("title", b.title)
             obj.put("createdAt", b.createdAt)
+            b.file?.let { obj.put("file", it.toJson()) }
             jsonArray.put(obj)
         }
         prefs.edit().putString(PREFIX_BOOKMARKS + bookId, jsonArray.toString()).apply()
@@ -181,7 +218,8 @@ class PreferencesManager(context: Context) : EndOfTrackStore {
                         positionMs = obj.optLong("positionMs", 0L),
                         title = obj.optString("title", "Bookmark"),
                         createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
-                        trackIndex = obj.optInt("trackIndex", 0)
+                        trackIndex = obj.optInt("trackIndex", 0),
+                        file = trackRef(obj.optJSONObject("file"))
                     )
                 )
             }
