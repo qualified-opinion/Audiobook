@@ -36,7 +36,7 @@ The workflow needs four repository secrets: `RELEASE_KEYSTORE_BASE64` (the keyst
    - Configurable inner skip intervals: 5, 10, 15, 30, 45, or 60 seconds (defaults: back 15, forward 30).
    - A chapter list and previous/next chapter buttons for books with multiple chapters. The seek bar and skip controls operate within the current file.
    - **Playback Speed Selector**: 0.5x–3x in 0.05x steps, with a slider, presets, and reset.
-   - **Sleep Timer**: Choose 5, 10, 15, 30, 45, 60, or 90 minutes, or end of track. End of track survives service recreation when the same book and track load within 30 minutes on the same device boot. Live countdown, +5 minute extension, and optional fade-out over the last 30 seconds (enabled by default).
+   - **Sleep Timer**: Choose 5, 10, 15, 30, 45, 60, or 90 minutes, end of chapter (for books with chapters inside a file), or end of track. End of chapter and end of track survive service recreation when the same book and track load within 30 minutes on the same device boot. Live countdown, +5 minute extension, and optional fade-out over the last 30 seconds (enabled by default).
    - **Playback settings**: Adjust skip intervals, smart rewind, and sleep fade-out from the player gear button. Smart rewind is enabled by default: resumes within the current track by 0/2/5/10/20 seconds depending on pause length.
 
 4. **Bookmarks**

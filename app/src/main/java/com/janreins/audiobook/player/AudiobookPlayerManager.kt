@@ -113,7 +113,7 @@ object AudiobookPlayerManager {
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM &&
-                _activeSleepOption.value == SleepTimerOption.END_OF_TRACK) {
+                _activeSleepOption.value.stopsAtPlace) {
                 setSleepTimer(SleepTimerOption.OFF)
             }
         }
@@ -476,8 +476,11 @@ object AudiobookPlayerManager {
 
     private fun syncEndOfTrack(extras: Bundle) {
         if (_activeSleepOption.value.minutes > 0) return
-        _activeSleepOption.value = if (extras.getBoolean(EndOfTrackController.EXTRA_END_OF_TRACK))
-            SleepTimerOption.END_OF_TRACK else SleepTimerOption.OFF
+        _activeSleepOption.value = when {
+            extras.getBoolean(EndOfChapterController.EXTRA_END_OF_CHAPTER) -> SleepTimerOption.END_OF_CHAPTER
+            extras.getBoolean(EndOfTrackController.EXTRA_END_OF_TRACK) -> SleepTimerOption.END_OF_TRACK
+            else -> SleepTimerOption.OFF
+        }
     }
 
     private fun cancelSleepTimerLocally() {
@@ -501,6 +504,7 @@ object AudiobookPlayerManager {
             player.volume = 1f
             player.sendCustomCommand(PlaybackService.END_OF_TRACK, Bundle().apply {
                 putBoolean("enabled", option == SleepTimerOption.END_OF_TRACK)
+                putBoolean("chapter", option == SleepTimerOption.END_OF_CHAPTER)
             })
         }
         if (option.minutes <= 0) return
