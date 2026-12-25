@@ -85,6 +85,8 @@ fun AudiobookApp(
     val sleepTimerRemainingSeconds by viewModel.sleepTimerRemainingSeconds.collectAsState()
     val currentBookmarks by viewModel.currentBookmarks.collectAsState()
     val folderMessage by viewModel.folderMessage.collectAsState()
+    val canUndoMessage by viewModel.canUndoMessage.collectAsState()
+    val placeBeforeJump by viewModel.placeBeforeJump.collectAsState()
     val errorMessage by viewModel.errorMessage.collectAsState()
 
     // Storage Access Framework Folder Picker Launcher
@@ -147,6 +149,7 @@ fun AudiobookApp(
                     audiobooks = audiobooks,
                     message = folderMessage,
                     onDismissMessage = viewModel::dismissFolderMessage,
+                    onUndoMessage = if (canUndoMessage) viewModel::undoStatusChange else null,
                     chapterTitle = chapters?.takeIf { it.navigable }?.chapters?.getOrNull(currentChapter)?.title,
                     libraryVersion = libraryVersion,
                     sort = librarySort,
@@ -210,6 +213,9 @@ fun AudiobookApp(
                         chapters = chapters,
                         currentChapter = currentChapter,
                         onJumpToChapter = viewModel::jumpToChapter,
+                        placeBeforeJump = placeBeforeJump?.takeIf { it.bookId == book.id },
+                        onUndoJump = viewModel::undoJump,
+                        onDismissUndoJump = viewModel::dismissUndoJump,
                         onPrevious = viewModel::previous,
                         onNext = viewModel::next,
                         onSeek = { pos -> viewModel.seekTo(pos) },

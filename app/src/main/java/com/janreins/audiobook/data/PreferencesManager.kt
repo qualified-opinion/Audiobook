@@ -132,6 +132,22 @@ class PreferencesManager(context: Context) : EndOfTrackStore {
     fun isMigrated(bookId: String) = prefs.getBoolean("migrated_$bookId", false)
     fun markMigrated(bookId: String) { prefs.edit().putBoolean("migrated_$bookId", true).apply() }
 
+    /** The saved place exactly as stored, so undoing "Mark as finished" or "Mark as unplayed" loses nothing. */
+    fun storedPlace(bookId: String): Map<String, Any?> = placeKeys(bookId).associateWith { prefs.all[it] }
+
+    fun restoreStoredPlace(stored: Map<String, Any?>) = prefs.edit {
+        stored.forEach { (key, value) ->
+            when (value) {
+                is Int -> putInt(key, value)
+                is Long -> putLong(key, value)
+                is String -> putString(key, value)
+                else -> remove(key)
+            }
+        }
+    }
+
+    private fun placeKeys(bookId: String) = listOf("track_$bookId", PREFIX_POSITION + bookId, "place_file_$bookId")
+
     // --- Playback Speed ---
     fun savePlaybackSpeed(speed: Float) {
         prefs.edit().putFloat(KEY_PLAYBACK_SPEED, speed).apply()
