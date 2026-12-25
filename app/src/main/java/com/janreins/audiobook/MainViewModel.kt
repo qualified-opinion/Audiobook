@@ -31,9 +31,13 @@ import com.janreins.audiobook.player.AudiobookPlayerManager
 import com.janreins.audiobook.ui.theme.AppThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -89,7 +93,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return BookStatus(progress, finished, libraryState.getLastPlayedAt(book.id), started)
     }
 
-    fun markFinished(book: Audiobook) {
+    /** Taking back "Mark as finished" or "Mark as unplayed": what was stored before and right after it. */
+    private data class StatusChange(val bookId: String, val message: String,
+                                    val before: Map<String, Any?>, val wasFinished: Boolean,
+                                    val after: Map<String, Any?>, val nowFinished: Boolean)
+    private val statusChange = MutableStateFlow<StatusChange?>(null)
+
+    private fun changeStatus(book: Audiobook, finished: Boolean, change: () -> Unit) {
+        AudiobookPlayerManager.saveCurrentPosition()
+        val before = prefs.storedPlace(book.id)
+        val wasFinished = libraryState.isFinished(book.id)
+        change()
+        val undo = StatusChange(book.id, "\u201C${book.title}\u201D is marked as ${if (finished) "finished" else "unplayed"}.",
+            before, wasFinished, prefs.storedPlace(book.id), finished)
+        statusChange.value = undo
+        _folderMessage.value = undo.message
+        viewModelScope.launch {
+            delay(STATUS_UNDO_MS)
+            if (statusChange.value === undo) {
+                statusChange.value = null
+                if (_folderMessage.value == undo.message) dismissFolderMessage()
+            }
+        }
+    }
+
+    fun undoStatusChange() {
+        val undo = statusChange.value ?: return
+        statusChange.value = null
+        dismissFolderMessage()
+        val id = undo.bookId
+        // Played since (for example from a headset): that place is newer, so keep it.
+        if (prefs.storedPlace(id) != undo.after || libraryState.isFinished(id) != undo.nowFinished) return
+        prefs.restoreStoredPlace(undo.before)
+        AudiobookPlayerManager.applyStoredProgress(id, prefs.getBookProgress(id))
+        libraryState.setFinished(id, undo.wasFinished)
+        libraryState.notifyProgressChanged()
+    }
+
+    fun markFinished(book: Audiobook) = changeStatus(book, finished = true) {
         val progress = AudiobookPlayerManager.finishedProgress(book)
         prefs.savePlace(book, progress)
         libraryState.setFinished(book.id, true)
@@ -97,7 +138,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Resets progress to the start; a loaded book is paused and moved to the start too. Bookmarks stay. */
-    fun markUnplayed(book: Audiobook) {
+    fun markUnplayed(book: Audiobook) = changeStatus(book, finished = false) {
         prefs.saveBookProgress(book.id, BookProgress())
         AudiobookPlayerManager.applyStoredProgress(book.id, BookProgress())
         libraryState.setFinished(book.id, false)
@@ -111,6 +152,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _folderMessage = MutableStateFlow<String?>(null)
     val folderMessage: StateFlow<String?> = _folderMessage.asStateFlow()
+
+    /** True while [folderMessage] is about a status change that can be undone. */
+    val canUndoMessage: StateFlow<Boolean> = combine(_folderMessage, statusChange) { message, change ->
+        change != null && message == change.message
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val _folderUri = MutableStateFlow<Uri?>(null)
     val folderUri: StateFlow<Uri?> = _folderUri.asStateFlow()
@@ -162,6 +208,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val currentPositionMs = AudiobookPlayerManager.currentPositionMs
     val chapters = AudiobookPlayerManager.chapters
     val currentChapter = AudiobookPlayerManager.currentChapter
+    val placeBeforeJump = AudiobookPlayerManager.placeBeforeJump
+    fun undoJump() = AudiobookPlayerManager.undoJump()
+    fun dismissUndoJump() = AudiobookPlayerManager.dismissUndoJump()
     fun jumpToChapter(chapter: BookChapter) = AudiobookPlayerManager.jumpToChapter(chapter)
     val currentTrackIndex = AudiobookPlayerManager.currentTrackIndex
     val trackCount = AudiobookPlayerManager.trackCount
@@ -428,6 +477,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private companion object {
+        const val STATUS_UNDO_MS = 10_000L
         const val MAX_BACKUP_BYTES = 5 * 1024 * 1024
     }
 }

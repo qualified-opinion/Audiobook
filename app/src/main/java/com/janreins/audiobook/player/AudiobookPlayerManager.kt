@@ -56,6 +56,8 @@ object AudiobookPlayerManager {
     private var sleepCountdown: SleepCountdown? = null
     private var applyingFinished = false
     private val knownBooks = mutableMapOf<String, Audiobook>()
+    private val jumpUndo = JumpUndo(SystemClock::elapsedRealtime)
+    val placeBeforeJump: StateFlow<PlaceBeforeJump?> = jumpUndo.offer
 
     private val _currentBook = MutableStateFlow<Audiobook?>(null)
     val currentBook: StateFlow<Audiobook?> = _currentBook.asStateFlow()
@@ -145,7 +147,10 @@ object AudiobookPlayerManager {
             oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int
         ) {
             val player = controller ?: return
-            if (reason == Player.DISCONTINUITY_REASON_SEEK) clearFinishedIfSeekedAway(player, newPosition)
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                recordJump(oldPosition, newPosition)
+                clearFinishedIfSeekedAway(player, newPosition)
+            }
             if (oldPosition.mediaItem?.mediaId == newPosition.mediaItem?.mediaId) {
                 updatePosition(player)
                 persistPosition()
@@ -167,6 +172,37 @@ object AudiobookPlayerManager {
             updatePosition(player)
         }
     }
+
+    /** Covers every seek, also from the notification, lock screen and headset. */
+    private fun recordJump(from: Player.PositionInfo, to: Player.PositionInfo) {
+        val book = _currentBook.value ?: return
+        if (applyingFinished || bookId(from.mediaItem) != book.id || bookId(to.mediaItem) != book.id) return
+        // Play on a finished book starts it again; that is not a stray tap.
+        val restarted = to.mediaItemIndex == 0 && to.positionMs == 0L && libraryStateStore?.isFinished(book.id) == true
+        if (!restarted) jumpUndo.onSeek(placeIn(book, from.mediaItemIndex, from.positionMs), to.mediaItemIndex, to.positionMs)
+    }
+
+    private fun placeIn(book: Audiobook, index: Int, positionMs: Long) =
+        PlaceBeforeJump(book.id, index, book.tracks.getOrNull(index)?.documentId, positionMs)
+
+    /** Returns to the place before the last jump. Playing or paused stays as it is. */
+    fun undoJump() {
+        val place = jumpUndo.offer.value ?: return
+        jumpUndo.clear()
+        val book = _currentBook.value?.takeIf { it.id == place.bookId } ?: return
+        val index = if (place.documentId == null) place.trackIndex
+            else book.tracks.indexOfFirst { it.documentId == place.documentId }
+        if (index < 0) return
+        withController { player ->
+            if (bookId(player.currentMediaItem) != book.id || index >= player.mediaItemCount) return@withController
+            jumpUndo.ignoreSeekTo(index, place.positionMs)
+            player.seekTo(index, place.positionMs)
+            updatePosition(player)
+            persistPosition()
+        }
+    }
+
+    fun dismissUndoJump() = jumpUndo.clear()
 
     private fun clearFinishedIfSeekedAway(player: Player, position: Player.PositionInfo) {
         if (applyingFinished) return
@@ -397,6 +433,7 @@ object AudiobookPlayerManager {
                 _chapters.value = ChapterRepository.indexes.value[book.id]
                 _currentChapter.value = _chapters.value?.indexAt(player.currentMediaItemIndex, player.currentPosition) ?: 0
                 if (restartFinished || customStartPosMs != null || customTrackIndex != null) {
+                    if (restartFinished) jumpUndo.ignoreSeekTo(index, start)
                     player.seekTo(index, start)
                     updatePosition(player)
                     persistPosition()
@@ -405,6 +442,9 @@ object AudiobookPlayerManager {
                 player.play()
             } else {
                 saveCurrentPosition()
+                // A bookmark or chapter tapped before the book was loaded, for example after an app restart.
+                if (_currentBook.value?.id != book.id) jumpUndo.clear()
+                else if (explicit) jumpUndo.onSeek(placeIn(book, _currentTrackIndex.value, _currentPositionMs.value), index, start)
                 _currentBook.value = book
                 _chapters.value = ChapterRepository.indexes.value[book.id]
                 _currentChapter.value = _chapters.value?.indexAt(index, start) ?: 0
@@ -611,6 +651,7 @@ object AudiobookPlayerManager {
             applyingFinished = true
             try {
                 player.pause()
+                jumpUndo.clear()
                 positionTrackerJob?.cancel()
                 _isPlaying.value = false
                 _currentTrackIndex.value = progress.trackIndex
@@ -638,6 +679,10 @@ object AudiobookPlayerManager {
             if (player.currentMediaItem != null && bookId(player.currentMediaItem) != bookId) return@withController
             player.pause()
             val index = progress.trackIndex.coerceIn(0, book.trackCount - 1)
+            jumpUndo.clear()
+            jumpUndo.ignoreSeekTo(index, progress.positionMs.coerceAtLeast(0L))
+            _durationMs.value = trackDuration(book, index, player)
+            _currentChapter.value = _chapters.value?.indexAt(index, progress.positionMs) ?: 0
             if (player.currentMediaItem != null) player.seekTo(index, progress.positionMs.coerceAtLeast(0L))
             _currentTrackIndex.value = index
             _currentPositionMs.value = progress.positionMs.coerceAtLeast(0L)
@@ -662,6 +707,7 @@ object AudiobookPlayerManager {
         positionTrackerJob = scope.launch {
             while (isActive && controller?.isPlaying == true) {
                 controller?.let { updatePosition(it) }
+                jumpUndo.expire()
                 if (saveThrottle.shouldSave(SystemClock.elapsedRealtime())) persistPosition()
                 delay(500)
             }
